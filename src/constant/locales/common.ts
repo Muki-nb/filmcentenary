@@ -68,6 +68,14 @@ export interface LocaleSettings {
     extensionMode_none: string,
     extensionMode_four: string,
     extensionMode_fixed: string,
+
+    enableDirectedSchool: string,
+    directedSchool: string,
+    directedSchoolHint: string,
+    directedSchoolEra: string,
+    directedSchoolNoCards: string,
+    directedSchoolClear: string,
+    directedSchoolConfirm: string,
 }
 
 export const argSetupGameModeHOF = (chose: string, setting: LocaleSettings) => {
@@ -143,6 +151,10 @@ export const argSetupGameModeHOF = (chose: string, setting: LocaleSettings) => {
             if (arg.enableExtensionChaosMedia){
                 t += ", "
                 t += setting.enableExtensionChaosMedia
+            }
+            if ((arg as any).enableDirectedSchool && arg.extensionMode === ExtensionMode.FOUR) {
+                t += ", "
+                t += setting.enableDirectedSchool
             }
             if (arg.disableUndo) {
                 t += ", "

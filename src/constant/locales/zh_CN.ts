@@ -348,6 +348,14 @@ const setting = {
     extensionMode_none: "全部发放",
     extensionMode_four: "每时代2个",
     extensionMode_fixed: "随机取代原有卡牌(实验性选项，限Muki扩内容)",
+
+    enableDirectedSchool: "启用定向流派",
+    directedSchool: "定向流派",
+    directedSchoolHint: "为每个时代指定流派。剩余流派随机补齐。",
+    directedSchoolEra: "时代",
+    directedSchoolNoCards: "该时代没有可选的流派",
+    directedSchoolClear: "清空",
+    directedSchoolConfirm: "确定",
 };
 const classicFilmAutoMoveMode = {
     MODE_NAME: "传世经典:",

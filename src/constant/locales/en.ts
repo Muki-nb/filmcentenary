@@ -349,6 +349,14 @@ const setting: LocaleSettings = {
     extensionMode_none: "normal Extension mode",
     extensionMode_four: "4-Extension-school mode",
     extensionMode_fixed: "fixed-Extension mode",
+
+    enableDirectedSchool: "Enable directed schools",
+    directedSchool: "Directed schools",
+    directedSchoolHint: "Pick schools for each era: 2 picks are both fixed; with 1 pick that school is fixed and the other is drawn at random; with no pick the era stays fully random. Directed picks ignore the industry / aesthetics and share-region constraints.",
+    directedSchoolEra: "Era",
+    directedSchoolNoCards: "No available schools in this era",
+    directedSchoolClear: "Clear",
+    directedSchoolConfirm: "OK",
 };
 const argSetupGameMode = argSetupGameModeHOF(chose, setting);
 

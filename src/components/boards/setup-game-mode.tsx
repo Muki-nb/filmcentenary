@@ -8,13 +8,29 @@ import FormLabel from '@material-ui/core/FormLabel';
 import Collapse from '@material-ui/core/Collapse';
 import Button from '@material-ui/core/Button';
 import Typography from '@material-ui/core/Typography';
-import {ExtensionMode, GameMode, GameTurnOrder} from "../../types/core";
+import Dialog from '@material-ui/core/Dialog';
+import DialogTitle from '@material-ui/core/DialogTitle';
+import DialogContent from '@material-ui/core/DialogContent';
+import DialogActions from '@material-ui/core/DialogActions';
+import Tooltip from '@material-ui/core/Tooltip';
+import {fade} from '@material-ui/core/styles';
+import {ExtensionMode, GameMode, GameTurnOrder, getCardById, IEra, SchoolCardID} from "../../types/core";
 import {Ctx} from "boardgame.io";
 import Grid from "@material-ui/core/Grid";
 
 import {useI18n} from "@i18n-chain/react";
 import i18n from "../../constant/i18n";
 import { getAllExtensions } from "../../extensions/registry";
+import { getCardName, CardPanel, CardHoverTooltipProps } from "../card";
+import { getColor } from "../icons";
+import AestheticsIcon from '@material-ui/icons/ImportContacts';
+import IndustryIcon from '@material-ui/icons/Settings';
+import {
+    buildEnabledSchoolPacks,
+    DirectedSchoolMap,
+    sanitizeDirectedSchools,
+    schoolCandidatesByEra,
+} from "../../game/schoolExtension";
 
 export interface ISetupPanelProps {
     ctx: Ctx,
@@ -22,6 +38,54 @@ export interface ISetupPanelProps {
 }
 
 const LS_KEY = "film-centenary-game-options";
+
+/** 定向流派：时代标签 */
+const ERA_LABELS = ["Ⅰ", "Ⅱ", "Ⅲ"];
+
+/** 流派的 ⚙ / 📖 标志（与卡面一致：有几枚标志就显示几个图标） */
+const SchoolFlags = ({cardId, color}: {cardId: SchoolCardID, color?: string}) => {
+    const card = getCardById(cardId);
+    const iconStyle = {fontSize: 16, verticalAlign: '-0.125em', ...(color ? {color} : {})};
+    return <>
+        {Array.from({length: card.industry}).map((_, i) =>
+            <IndustryIcon key={`industry-${i}`} style={iconStyle}/>)}
+        {Array.from({length: card.aesthetics}).map((_, i) =>
+            <AestheticsIcon key={`aesthetics-${i}`} style={iconStyle}/>)}
+    </>;
+};
+
+/** 定向流派候选：选中时用对应地区的颜色（游戏内 getColor 同一套色），悬停显示完整卡牌 */
+const DirectedSchoolCardButton = ({cardId, selected, onToggle}: {
+    cardId: SchoolCardID;
+    selected: boolean;
+    onToggle: () => void;
+}) => {
+    const color = getColor(getCardById(cardId).region);
+    const style: React.CSSProperties = {textTransform: 'none'};
+    if (selected) {
+        // 与游戏内一致：地区色用于描边、文字与标志，底色用同色的浅色
+        style.backgroundColor = fade(color, 0.16);
+        style.borderColor = color;
+        style.color = color;
+        style.fontWeight = 600;
+    }
+    // 未选中保持默认黑白
+    const flagColor = selected ? color : undefined;
+    return (
+        // interactive=false：只有指针停在按钮上时显示卡牌，移出按钮（包括移到卡面上）即隐藏
+        <Tooltip {...CardHoverTooltipProps} interactive={false} title={<CardPanel cardId={cardId} width={440}/>}>
+            <Button
+                size="small"
+                variant="outlined"
+                onClick={onToggle}
+                style={style}
+            >
+                <SchoolFlags cardId={cardId} color={flagColor}/>
+                {` ${getCardName(cardId)}`}
+            </Button>
+        </Tooltip>
+    );
+};
 
 /** 推荐设置：一键调整【自定义选项】的预设 */
 type RecommendPreset = "classic" | "wild" | "latest";
@@ -66,6 +130,9 @@ interface ISavedOptions {
     testModeCinema: boolean;
     testModeEnd180: boolean;
     enabledExtensions: string[];
+    /** 定向流派：仅「每时代2个」模式有效 */
+    enableDirectedSchool: boolean;
+    directedSchools: DirectedSchoolMap | null;
 }
 
 /** 从 localStorage 读取上次保存的选项 */
@@ -97,6 +164,7 @@ function hasAnySavedExtensionEnabled(saved: ISavedOptions | null): boolean {
         saved.enableSchoolExtensionQM ||
         saved.enableExtensionChaosMedia ||
         (saved.enabledExtensions && saved.enabledExtensions.length > 0) ||
+        saved.enableDirectedSchool ||
         saved.extensionMode !== ExtensionMode.NONE ||
         saved.disableUndo ||
         saved.testModeCinema ||
@@ -104,13 +172,17 @@ function hasAnySavedExtensionEnabled(saved: ISavedOptions | null): boolean {
     );
 }
 
+/** 2v2 固定为 0/2 对 1/3，仅 4 人局可用；人数不符时按普通模式处理，避免沿用旧存档里的 2v2 设置 */
+const sanitizeMode = (mode: GameMode | undefined, numPlayers: number): GameMode =>
+    mode === GameMode.TEAM2V2 && numPlayers < 4 ? GameMode.NORMAL : (mode ?? GameMode.NORMAL);
+
 export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
     useI18n(i18n);
 
     // 尝试从 localStorage 恢复上次选项
     const saved = React.useMemo(() => loadOptions(), []);
 
-    const [mode, setMode] = React.useState<GameMode>(saved?.mode ?? GameMode.NORMAL);
+    const [mode, setMode] = React.useState<GameMode>(sanitizeMode(saved?.mode, ctx.numPlayers));
     const [order, setOrder] = React.useState<GameTurnOrder>(saved?.order ?? GameTurnOrder.FIXED);
     const [extensionMode, setExtensionMode] = React.useState<ExtensionMode>(saved?.extensionMode ?? ExtensionMode.NONE);
     const [enableSchoolExtension, setEnableSchoolExtension] = React.useState(saved?.enableSchoolExtension ?? false);
@@ -143,6 +215,10 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
     const [testModeCinema, setTestModeCinema] = React.useState(saved?.testModeCinema ?? false);
     const [testModeEnd180, setTestModeEnd180] = React.useState(saved?.testModeEnd180 ?? false);
     const [enabledExtensions, setEnabledExtensions] = React.useState<string[]>(saved?.enabledExtensions ?? []);
+    // 定向流派：仅「每时代2个」模式可用，手动指定每个时代出现的 2 个流派
+    const [enableDirectedSchool, setEnableDirectedSchool] = React.useState<boolean>(saved?.enableDirectedSchool ?? false);
+    const [directedSchools, setDirectedSchools] = React.useState<DirectedSchoolMap>(saved?.directedSchools ?? {});
+    const [showDirectedDialog, setShowDirectedDialog] = React.useState<boolean>(false);
     // 手机端判定（窄屏时自定义选项默认隐藏）
     const [isMobile, setIsMobile] = React.useState<boolean>(() =>
         typeof window !== 'undefined' && window.matchMedia('(max-width: 600px)').matches
@@ -196,9 +272,10 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
         }
     }, [validEnabledExtensions, enabledExtensions.length]);
 
-    /** 统一切换扩展选项后调用 moves.setupGameMode */
+    /** 统一切换扩展选项后调用 moves.setupGameMode；moveExtras 仅传给 move（不写入存档） */
     const applyOptions = React.useCallback((
-        overrides: Partial<ISavedOptions>
+        overrides: Partial<ISavedOptions>,
+        moveExtras?: Record<string, unknown>
     ) => {
         const current = {
             mode, order, extensionMode,
@@ -209,19 +286,24 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
             enableExtensionChaosMedia, disableUndo,
             testModeCinema, testModeEnd180,
             enabledExtensions,
+            enableDirectedSchool, directedSchools,
             ...overrides,
         };
-        moves.setupGameMode(current);
+        // 人数不支持的模式（如 2/3 人局里的 2v2）一律按普通模式下发，避免服务端拿到越界座次
+        current.mode = sanitizeMode(current.mode, ctx.numPlayers);
+        moves.setupGameMode(moveExtras ? {...current, ...moveExtras} : current);
         saveOptions(current);
     }, [mode, order, extensionMode, enableSchoolExtension, enableSchoolExtensionMuki,
         enableSchoolExtensionMuki2, enableSchoolExtensionDawn, enableSchoolExtensionTech, enableSchoolExtensionVisual, enableSchoolExtensionQM, enableExtensionChaosMedia,
-        disableUndo, testModeCinema, testModeEnd180, enabledExtensions, moves]);
+        disableUndo, testModeCinema, testModeEnd180, enabledExtensions,
+        enableDirectedSchool, directedSchools, moves, ctx.numPlayers]);
 
-    // 组件挂载时，如果有保存的选项，应用一次（全部发放模式下月度扩归一为单个）
+    // 组件挂载时，如果有保存的选项，应用一次（全部发放模式下月度扩归一为单个；人数不支持的模式按普通模式下发）
     React.useEffect(() => {
         if (saved) {
             moves.setupGameMode({
                 ...saved,
+                mode: sanitizeMode(saved.mode, ctx.numPlayers),
                 enableSchoolExtensionDawn: initMonthly.dawn,
                 enableSchoolExtensionTech: initMonthly.tech,
                 enableSchoolExtensionVisual: initMonthly.visual,
@@ -292,6 +374,73 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
         }
         applyOptions(overrides);
     };
+
+    // --- 定向流派：卡池 / 候选流派 / 选择操作（仅「每时代2个」模式可用） ---
+    const directedPacks = React.useMemo(() => buildEnabledSchoolPacks({
+        enableSchoolExtension,
+        enableSchoolExtensionMuki,
+        enableSchoolExtensionMuki2,
+        enableSchoolExtensionQM,
+        enableSchoolExtensionDawn,
+        enableSchoolExtensionTech,
+        enableSchoolExtensionVisual,
+    }), [enableSchoolExtension, enableSchoolExtensionMuki, enableSchoolExtensionMuki2,
+        enableSchoolExtensionQM, enableSchoolExtensionDawn, enableSchoolExtensionTech,
+        enableSchoolExtensionVisual]);
+
+    const directedCandidates = React.useMemo(() => [
+        {era: IEra.ONE, cards: schoolCandidatesByEra(directedPacks, IEra.ONE)},
+        {era: IEra.TWO, cards: schoolCandidatesByEra(directedPacks, IEra.TWO)},
+        {era: IEra.THREE, cards: schoolCandidatesByEra(directedPacks, IEra.THREE)},
+    ], [directedPacks]);
+
+    // 已失效（对应扩展被取消）的选择不再显示，也不会生效
+    const effectiveDirectedSchools = React.useMemo(
+        () => sanitizeDirectedSchools(directedSchools, directedPacks),
+        [directedSchools, directedPacks]
+    );
+    const directedSelectedCount = Object.values(effectiveDirectedSchools)
+        .reduce((sum, ids) => sum + ids.length, 0);
+
+    const updateDirectedSchools = (next: DirectedSchoolMap) => {
+        setDirectedSchools(next);
+        applyOptions({directedSchools: next});
+    };
+
+    const handleDirectedToggle = (_event: React.ChangeEvent<{}>, checked: boolean) => {
+        setEnableDirectedSchool(checked);
+        if (checked) {
+            applyOptions({enableDirectedSchool: true});
+            return;
+        }
+        // 关闭定向流派：保留已选流派，但强制重新刷新一遍牌池（否则牌池会停留在上次固定的组合）
+        applyOptions(
+            {enableDirectedSchool: false},
+            {schoolPoolNonce: Date.now()}
+        );
+    };
+
+    /** 点击流派切换选中状态；每个时代最多 2 个，选第 3 个时替换最早选择的 */
+    const toggleDirectedSchool = (era: IEra, id: SchoolCardID) => {
+        const key = String(era);
+        const current = effectiveDirectedSchools[key] ?? [];
+        let next: SchoolCardID[];
+        if (current.includes(id)) {
+            next = current.filter(c => c !== id);
+        } else {
+            next = [...current, id];
+            if (next.length > 2) next = next.slice(next.length - 2);
+        }
+        const nextMap: DirectedSchoolMap = {...effectiveDirectedSchools};
+        if (next.length === 0) {
+            delete nextMap[key];
+        } else {
+            nextMap[key] = next;
+        }
+        updateDirectedSchools(nextMap);
+    };
+
+    const clearDirectedSchools = () => updateDirectedSchools({});
 
     // --- DIY 扩展 checkbox handler ---
     const handleDiyExtToggle = (extId: string, checked: boolean) => {
@@ -432,8 +581,61 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
         </FormControl>
     );
 
+    /** 定向流派设置窗口：按时代选择 2 个流派 */
+    const directedSchoolDialog = (
+        <Dialog
+            open={showDirectedDialog}
+            onClose={() => setShowDirectedDialog(false)}
+            maxWidth="md"
+            fullWidth
+        >
+            <DialogTitle>{i18n.setting.directedSchool}</DialogTitle>
+            <DialogContent dividers>
+                <Typography variant="body2" color="textSecondary" gutterBottom>
+                    {i18n.setting.directedSchoolHint}
+                </Typography>
+                {directedCandidates.map(({era, cards}) => {
+                    const picked = effectiveDirectedSchools[String(era)] ?? [];
+                    return (
+                        <div key={era} style={{marginTop: 12}}>
+                            <Typography variant="subtitle2">
+                                {`${ERA_LABELS[era]} ${i18n.setting.directedSchoolEra}（${picked.length}/2）`}
+                            </Typography>
+                            {cards.length === 0
+                                ? <Typography variant="caption" color="textSecondary">
+                                    {i18n.setting.directedSchoolNoCards}
+                                </Typography>
+                                : <div style={{display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4}}>
+                                    {cards.map(id => {
+                                        const selected = picked.includes(id);
+                                        return (
+                                            <DirectedSchoolCardButton
+                                                key={id}
+                                                cardId={id}
+                                                selected={selected}
+                                                onToggle={() => toggleDirectedSchool(era, id)}
+                                            />
+                                        );
+                                    })}
+                                </div>}
+                        </div>
+                    );
+                })}
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={clearDirectedSchools}>
+                    {i18n.setting.directedSchoolClear}
+                </Button>
+                <Button onClick={() => setShowDirectedDialog(false)} color="primary" variant="contained">
+                    {i18n.setting.directedSchoolConfirm}
+                </Button>
+            </DialogActions>
+        </Dialog>
+    );
+
     return (
         <Grid container>
+            {directedSchoolDialog}
             {/* ====== 游戏模式 ====== */}
             <FormControl component="fieldset">
                 <FormLabel component="legend">{i18n.setting.mode}</FormLabel>
@@ -572,6 +774,35 @@ export default function SetupPanel({moves, ctx}: ISetupPanelProps) {
                                     disabled={ctx.numPlayers < 3}
                                     value={ExtensionMode.FOUR} control={<Radio/>} label={i18n.setting.extensionMode_four}/>
                             </RadioGroup>
+                            {/* 每时代2个 → 定向流派：勾选后右侧按钮可用，可指定每个时代出现的 2 个流派 */}
+                            {extensionMode === ExtensionMode.FOUR && (
+                                <div style={{
+                                    display: 'flex', alignItems: 'center', flexWrap: 'wrap',
+                                    gap: 8, marginLeft: 24,
+                                }}>
+                                    <FormControlLabel
+                                        checked={enableDirectedSchool}
+                                        onChange={handleDirectedToggle}
+                                        disabled={ctx.numPlayers < 3}
+                                        control={<Checkbox/>}
+                                        label={i18n.setting.enableDirectedSchool}
+                                    />
+                                    <Button
+                                        size="small"
+                                        variant="contained"
+                                        color="primary"
+                                        disabled={!enableDirectedSchool || ctx.numPlayers < 3}
+                                        onClick={() => setShowDirectedDialog(true)}
+                                    >
+                                        {i18n.setting.directedSchool}
+                                    </Button>
+                                    {enableDirectedSchool && (
+                                        <Typography variant="caption" color="textSecondary">
+                                            {`${directedSelectedCount}/6`}
+                                        </Typography>
+                                    )}
+                                </div>
+                            )}
                         </FormControl>
                     </div>
                 </Collapse>

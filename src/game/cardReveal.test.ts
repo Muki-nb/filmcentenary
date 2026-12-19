@@ -17,6 +17,8 @@ const setupArgs = {
     enableSchoolExtensionMuki: false,
     enableSchoolExtensionMuki2: false,
     enableSchoolExtensionDawn: false,
+    enableSchoolExtensionTech: false,
+    enableSchoolExtensionVisual: false,
     enableSchoolExtensionQM: false,
     enableExtensionChaosMedia: false,
     extensionMode: ExtensionMode.NONE,

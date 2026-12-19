@@ -82,6 +82,10 @@ export interface IG {
     hasSchoolExtensionVisual: boolean,
     hasSchoolExtensionQM: boolean,
     hasExtensionChaosMedia: boolean,
+    /** 定向流派：仅「每时代2个」模式有效 */
+    directedSchoolEnabled: boolean,
+    /** 定向流派：key 为时代序号（"0"/"1"/"2"），value 为该时代指定的流派 */
+    directedSchools: { [era: string]: SchoolCardID[] },
     /** DIY 扩展：已启用的扩展 ID 列表 (src/extensions/) */
     enabledExtensions: string[],
     extensionMode: ExtensionMode,
@@ -341,6 +345,8 @@ export const setup = (ctx: Ctx, setupData: any): IG => {
         hasSchoolExtensionVisual: false,
         hasSchoolExtensionQM: false,
         hasExtensionChaosMedia: false,
+        directedSchoolEnabled: false,
+        directedSchools: {},
         enabledExtensions: [],
         extensionMode: ExtensionMode.NONE,
         randomOrder: false,

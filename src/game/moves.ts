@@ -35,6 +35,12 @@ import {
 import { runExtensionSetups } from "../extensions/registry";
 import {INVALID_MOVE} from "boardgame.io/core";
 import {
+    buildEnabledSchoolPacks,
+    DirectedSchoolMap,
+    sanitizeDirectedSchools,
+    schoolCardType,
+} from "./schoolExtension";
+import {
     activePlayer,
     addRegionPoolCards,
     addRes,
@@ -117,6 +123,11 @@ export interface ISetupGameModeArgs {
     testModeEnd180: boolean,
     /** DIY 扩展：已启用的扩展 ID 列表 */
     enabledExtensions?: string[],
+    /** 定向流派：仅「每时代2个」模式有效，手动指定每个时代出现的 2 个流派 */
+    enableDirectedSchool?: boolean,
+    directedSchools?: DirectedSchoolMap | null,
+    /** 关闭定向流派时由 UI 传入，用于强制打乱随机序列、重新刷出新的牌池 */
+    schoolPoolNonce?: number,
 }
 
 /** 判断效果是否会增加份额（用于「每时代2个」流派扩的地区不重复约束） */
@@ -135,22 +146,6 @@ const effectGainsShare = (eff: any): boolean => {
 const schoolAddsShare = (id: CardID): boolean => {
     const cardEff = getCardEffect(id);
     return effectGainsShare(cardEff.buy) || effectGainsShare(cardEff.play) || effectGainsShare(cardEff.archive);
-};
-
-/**
- * 流派分类（用于「每时代2个」的工美约束）：
- * 依次判定——先比购买需求的 ⚙/📖 等级要求，再比携带的 ⚙/📖 标志；
- * 均相同则视为「双修」，可同时充当工业 / 美学流派，对同时代的另一流派不具约束。
- */
-type SchoolKind = "industry" | "aesthetics" | "dual";
-
-const schoolCardType = (id: CardID): SchoolKind => {
-    const card = getCardById(id);
-    if (card.cost.industry > card.cost.aesthetics) return "industry";
-    if (card.cost.aesthetics > card.cost.industry) return "aesthetics";
-    if (card.industry > card.aesthetics) return "industry";
-    if (card.aesthetics > card.industry) return "aesthetics";
-    return "dual";
 };
 
 // Reserved for future curated company names.
@@ -175,6 +170,9 @@ const Companies: string[] = [
     "印度斯坦"
 ];
 
+/** 按行动顺序发放初始声望：第 1 位 0、第 2 位 1、第 3 位 3、第 4 位 5 */
+const INITIAL_VP_BY_ORDER = [0, 1, 3, 5];
+
 const assignVpByOrder = (G: IG, order: PlayerID[], numPlayers: number) => {
     for (let i = 0; i < G.pub.length; i++) {
         G.pub[i].vp = 0;
@@ -182,13 +180,18 @@ const assignVpByOrder = (G: IG, order: PlayerID[], numPlayers: number) => {
         G.pub[i].vpStats = {source: {}, card: {}};
         G.pub[i].vpStatsFinal = {source: {}, card: {}};
     }
-    G.pub[parseInt(order[0])].vp = 0;
-    G.pub[parseInt(order[1])].vp = 1;
-    if (numPlayers >= 3) {
-        G.pub[parseInt(order[2])].vp = 3;
+    // 只采用实际存在的座位：人数与行动顺序不匹配时（如 2 人局残留 2v2 的 0/1/2/3 座次）补齐剩余玩家，避免越界
+    const seats = order
+        .map(p => parseInt(p))
+        .filter((id, idx, ids) => Number.isInteger(id) && id >= 0 && id < G.pub.length && ids.indexOf(id) === idx);
+    for (let i = 0; i < G.pub.length; i++) {
+        if (!seats.includes(i)) {
+            seats.push(i);
+        }
     }
-    if (numPlayers >= 4) {
-        G.pub[parseInt(order[3])].vp = 5;
+    const count = Math.min(numPlayers, seats.length, G.pub.length);
+    for (let i = 0; i < count; i++) {
+        G.pub[seats[i]].vp = INITIAL_VP_BY_ORDER[i] ?? 0;
     }
     G.pub.forEach((pub, idx) => {
         if (pub.vp > 0) {
@@ -232,7 +235,12 @@ export const setupGameMode: LongFormMove = {
         logger.info(`${G.matchID}|p${ctx.playerID}.moves.setupGameMode(${JSON.stringify(args)})`);
         const log = ["setupGameMode"];
         undoCheck(G, log);
-        G.mode = args.mode;
+        // 2v2 固定为 0/2 组队对抗 1/3，仅 4 人局成立；人数不符时降级为普通模式（旧存档 / 推荐设置可能残留 TEAM2V2）
+        const teamMode = args.mode === GameMode.TEAM2V2 && ctx.numPlayers >= 4;
+        G.mode = args.mode === GameMode.TEAM2V2 && !teamMode ? GameMode.NORMAL : args.mode;
+        if (args.mode === GameMode.TEAM2V2 && !teamMode) {
+            log.push(`|TEAM2V2|need4Players|downgradeTo${G.mode}`);
+        }
         const order: PlayerID[] = [];
         let initOrder: PlayerID[] = [];
         for (let i = 0; i < ctx.numPlayers; i++) {
@@ -244,7 +252,7 @@ export const setupGameMode: LongFormMove = {
         switch (args.order) {
             case GameTurnOrder.ALL_RANDOM:
                 log.push(`|ALL_RANDOM`);
-                if (args.mode === GameMode.TEAM2V2) {
+                if (teamMode) {
                     log.push(`|${args.mode}`);
                     const teamAOrder = shuffle(ctx, ['0', '2'])
                     const teamBOrder = shuffle(ctx, ['1', '3'])
@@ -472,40 +480,24 @@ export const setupGameMode: LongFormMove = {
             }
         }
 
+        // 定向流派：仅「每时代2个」模式有效；未启用或未指定时该时代仍随机
+        let directedEnabled = false;
+        let directedSchools: DirectedSchoolMap = {};
+
         if(args.extensionMode === ExtensionMode.NONE){
             //as default, do nothing
         }else if(args.extensionMode === ExtensionMode.FOUR){
             // 每个时代按「抽扩 → 抽牌」循环，凑满 2 张即停；工美按流派分类判定；
             // 1/2 时代中会增加份额的流派不重复地区。
             // 特殊：Muki 扩（Muki扩 + Muki扩2）与 QM 扩视为同一个流派扩（合并为同一卡池）。
-            const packs: { id: string, cards: CardID[] }[] = [];
-            if(args.enableSchoolExtension) packs.push({id: "yang", cards: [
-                SchoolCardID.S4001, SchoolCardID.S4002, SchoolCardID.S4003, SchoolCardID.S4004,
-                SchoolCardID.S4005, SchoolCardID.S4006, SchoolCardID.S4007, SchoolCardID.S4008,
-            ]});
-            // Muki 扩（Muki扩 + Muki扩2）与 QM 扩视为同一个流派扩：合并为同一个卡池参与抽取。
-            // 该卡池覆盖Ⅰ/Ⅱ/Ⅲ 三个时代：Muki扩=Ⅰ，Muki扩2=Ⅱ/Ⅲ，QM=Ⅱ。
-            const mukiQmCards: CardID[] = [];
-            if(args.enableSchoolExtensionMuki) mukiQmCards.push(
-                SchoolCardID.S5001, SchoolCardID.S5002, SchoolCardID.S5003, SchoolCardID.S5004,
-            );
-            if(args.enableSchoolExtensionMuki2) mukiQmCards.push(
-                SchoolCardID.S5201, SchoolCardID.S5202, SchoolCardID.S5203, SchoolCardID.S5204, SchoolCardID.S5205,
-                SchoolCardID.S5206, SchoolCardID.S5207, SchoolCardID.S5208, SchoolCardID.S5209,
-            );
-            if(args.enableSchoolExtensionQM) mukiQmCards.push(
-                SchoolCardID.S6001, SchoolCardID.S6002, SchoolCardID.S6003,
-            );
-            if(mukiQmCards.length > 0) packs.push({id: "muki_qm", cards: mukiQmCards});
-            if(args.enableSchoolExtensionDawn) packs.push({id: "dawn", cards: [
-                SchoolCardID.S52681, SchoolCardID.S52682, SchoolCardID.S52683, SchoolCardID.S52684,
-            ]});
-            if(args.enableSchoolExtensionTech) packs.push({id: "tech", cards: [
-                SchoolCardID.S52691, SchoolCardID.S52692, SchoolCardID.S52693, SchoolCardID.S52694,
-            ]});
-            if(args.enableSchoolExtensionVisual) packs.push({id: "visual", cards: [
-                SchoolCardID.S52701, SchoolCardID.S52702,
-            ]});
+            const packs = buildEnabledSchoolPacks(args);
+            // 定向流派：开启了「启用定向流派」时，优先使用玩家指定的组合（不再校验工美 / 份额地区），
+            // 未指定或指定的流派已失效（对应扩展被取消）的时代仍按原逻辑随机抽取。
+            directedEnabled = !!args.enableDirectedSchool;
+            directedSchools = args.enableDirectedSchool
+                ? sanitizeDirectedSchools(args.directedSchools, packs)
+                : {};
+            log.push(`|directed|${JSON.stringify(directedSchools)}`);
 
             // 单张牌能否与已抽出的牌组成合法组合
             // 工美：双修不具约束；两张同为工业流派或同为美学流派则不合法
@@ -554,10 +546,39 @@ export const setupGameMode: LongFormMove = {
                 return drawn;
             };
 
+            // 定向流派：指定了 2 个 → 全部固定；只指定 1 个 → 固定该流派，另一个从该时代随机补齐（优先满足工美 / 份额地区约束）
+            const directedCardsForEra = (era: IEra): SchoolCardID[] | null => {
+                const picked = directedSchools[String(era)];
+                if (!picked || picked.length === 0) return null;
+                if (picked.length >= 2) return picked.slice(0, 2);
+                const fixed = picked[0];
+                const candidates = packs
+                    .map(p => p.cards.filter(id => getCardById(id).era === era) as SchoolCardID[])
+                    .reduce((acc: SchoolCardID[], cards) => acc.concat(cards), [] as SchoolCardID[])
+                    .filter(id => id !== fixed);
+                const legal = candidates.filter(id => schoolPairIsLegal(era, fixed, id));
+                const pool = legal.length > 0 ? legal : candidates;
+                if (pool.length === 0) return [fixed];
+                return [fixed, shuffle(ctx, pool)[0]];
+            };
+
+            // 关闭定向流派时 UI 会传入 schoolPoolNonce：额外消耗随机数，
+            // 确保牌池一定重新刷出（而不是停留在上次固定的组合）。
+            if (args.schoolPoolNonce !== undefined && args.schoolPoolNonce !== null) {
+                const allCards = packs.reduce(
+                    (acc: SchoolCardID[], p) => acc.concat(p.cards),
+                    [] as SchoolCardID[]
+                );
+                const times = Math.abs(Math.floor(args.schoolPoolNonce)) % 13 + 1;
+                for (let i = 0; i < times; i++) {
+                    shuffle(ctx, allCards);
+                }
+            }
+
             const drawn_cards: SchoolCardID[] = [
-                ...drawTwoForEra(IEra.ONE),
-                ...drawTwoForEra(IEra.TWO),
-                ...drawTwoForEra(IEra.THREE),
+                ...(directedCardsForEra(IEra.ONE) ?? drawTwoForEra(IEra.ONE)),
+                ...(directedCardsForEra(IEra.TWO) ?? drawTwoForEra(IEra.TWO)),
+                ...(directedCardsForEra(IEra.THREE) ?? drawTwoForEra(IEra.THREE)),
             ];
             
             G.regions[Region.EXTENSION].legend.card = null;
@@ -592,6 +613,8 @@ export const setupGameMode: LongFormMove = {
             (args.extensionMode !== ExtensionMode.NONE || monthlyChoice === "visual");
         G.hasSchoolExtensionQM = args.enableSchoolExtensionQM;
         G.hasExtensionChaosMedia = args.enableExtensionChaosMedia;
+        G.directedSchoolEnabled = directedEnabled;
+        G.directedSchools = directedSchools;
         G.extensionMode = args.extensionMode;
         G.enabledExtensions = args.enabledExtensions || [];
 

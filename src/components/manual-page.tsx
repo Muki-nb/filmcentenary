@@ -153,6 +153,7 @@ const ManualPage = () => {
                 <List dense>
                     <StepItem icon={<RadioButtonUncheckedIcon fontSize="small" />} text="全部发放 — 所有启用的流派全部放入对应扩展区域" />
                     <StepItem icon={<RadioButtonUncheckedIcon fontSize="small" />} text="每时代2个 — 每个时代从启用扩展中各抽 2 张放入【流派扩】区域" />
+                    <StepItem icon={<CheckBoxOutlineBlankIcon fontSize="small" />} text="定向流派 — 仅【每时代2个】可用：勾选【启用定向流派】后点击右侧【定向流派】按钮，为每个时代指定 2 个流派" />
                 </List>
             </Grid>
 
